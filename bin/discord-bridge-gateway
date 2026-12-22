@@ -1,0 +1,3 @@
+#!/bin/sh
+# discord-bridge gateway worker (normally started by discord-bridge-supervisor)
+exec node "$(dirname "$0")/../dist/gateway.js" "$@"

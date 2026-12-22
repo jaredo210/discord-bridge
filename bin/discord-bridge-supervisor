@@ -1,0 +1,3 @@
+#!/bin/sh
+# discord-bridge-supervisor: start | stop | restart | status of exactly one bot's gateway
+exec node "$(dirname "$0")/../dist/supervisor.js" "$@"
