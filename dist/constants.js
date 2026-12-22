@@ -19,3 +19,8 @@ export const dedupeSize = 500;
 export const logRetentionDays = 14;
 export const supervisorRestartDelayMs = 2_000;
 export const maxReplyTextBytes = 64 * 1024;
+// Revision 2 send: at most 6 send calls per listed channel (including its threads) per rolling 3 minutes.
+export const sendRateWindowMs = 3 * 60 * 1000;
+export const sendRateMaxPerWindow = 6;
+export const sendMaxMentions = 5;
+export const newThreadAutoArchiveMinutes = 1440;

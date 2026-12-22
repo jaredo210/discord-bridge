@@ -87,6 +87,7 @@ export async function runGateway(): Promise<void> {
       });
     },
     onDebug: (t) => log.write("gateway-debug", { reason: t }),
+    onResumed: () => log.write("gateway-resumed", { bot: cfg.bot }),
   });
 
   function onReady(id: string): void {

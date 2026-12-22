@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// discord-bridge CLI: setup, read, attachments, reply, status. Adapted from NinjaProtocol/grokbot-discord-plugin @ ea80396 (MIT).
-// No send-to-any-channel, react, thread create/join/archive, edit, delete, upload or worker control commands exist.
+// discord-bridge CLI: setup, read, attachments, reply, send, status. Adapted from NinjaProtocol/grokbot-discord-plugin @ ea80396 (MIT).
+// send (Revision 2) posts only in this bot's listed channels or their threads, and can start a public thread there.
+// No react, thread join/archive, edit, delete, upload or worker control commands exist.
 import { lstatSync, readFileSync, readSync, openSync, closeSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { bindingForChannel, loadConfig } from "./config.js";
@@ -16,6 +17,7 @@ import { ensureRuntimeDir, scrubSecretEnv } from "./secrets.js";
 import { finishReply, recordBot2BotReply, releaseReply, reserveReply, wasNamedWake } from "./state.js";
 import { locate } from "./threads.js";
 import { runSetup } from "./setup.js";
+import { runSend } from "./send.js";
 class Refuse extends Error {
 }
 function parseArgs(argv) {
@@ -255,15 +257,65 @@ async function runAttachments(api, cfg, args, target, runtime, log, known) {
     process.stdout.write(lines.join("\n") + "\n");
     return 0;
 }
+// Revision 2: send has its own options (--new-thread, --mention); the other commands' parser is unchanged.
+function parseSendArgs(argv) {
+    const out = {};
+    const known = { "--bot": "bot", "--channel": "channel", "--thread": "thread", "--new-thread": "newThread", "--mention": "mention", "--text-file": "textFile" };
+    for (let i = 0; i < argv.length; i += 1) {
+        const k = argv[i];
+        const key = known[k];
+        if (!key)
+            throw new Refuse(`unknown option ${k}`);
+        const v = argv[i + 1];
+        if (v === undefined)
+            throw new Refuse(`missing value for ${k}`);
+        if (out[key] !== undefined)
+            throw new Refuse(`duplicate option ${k}`);
+        out[key] = v;
+        i += 1;
+    }
+    return out;
+}
+async function mainSend(rest) {
+    let args = {};
+    let argError;
+    try {
+        args = parseSendArgs(rest);
+    }
+    catch (e) {
+        argError = e.message;
+    }
+    let cfg;
+    try {
+        cfg = loadConfig({ needWebhooks: false, cliBot: argError ? undefined : args.bot });
+    }
+    catch (e) {
+        process.stderr.write(`discord-bridge refused: ${e.message}\n`);
+        return 2;
+    }
+    const runtime = ensureRuntimeDir(cfg.install);
+    const log = new Logger(runtime);
+    log.addSecrets([cfg.token]);
+    scrubSecretEnv(cfg.secretEnvNames);
+    if (argError) {
+        log.write("send", { action: "send", bot: cfg.bot, guild_id: cfg.guildId, decision: "refuse", reason: argError.slice(0, 200) });
+        process.stderr.write(`discord-bridge send refused: ${argError}\n`);
+        return 3;
+    }
+    const api = new DiscordApi(cfg.token, apiBase());
+    return runSend(api, cfg, args, runtime, log);
+}
 async function main() {
     const cmd = process.argv[2];
     const rest = process.argv.slice(3);
-    if (cmd !== "read" && cmd !== "reply" && cmd !== "status" && cmd !== "attachments" && cmd !== "setup") {
-        process.stderr.write("Usage: discord-bridge <setup|read|attachments|reply|status> [--from <id>] [--index <n>] --bot <bot> --channel <id> --message <id> [--thread <id>] [--text-file <path>]\n");
+    if (cmd !== "read" && cmd !== "reply" && cmd !== "status" && cmd !== "attachments" && cmd !== "setup" && cmd !== "send") {
+        process.stderr.write("Usage: discord-bridge <setup|read|attachments|reply|send|status> [--from <id>] [--index <n>] --bot <bot> --channel <id> --message <id> [--thread <id>] [--text-file <path>]\nsend:  discord-bridge send --bot <bot> --channel <channel_id> [--thread <thread_id> | --new-thread <name>] [--mention <user_id>[,<user_id>...]] --text-file <path>\n");
         return 1;
     }
     if (cmd === "setup")
         return runSetup(rest);
+    if (cmd === "send")
+        return mainSend(rest);
     // Parse arguments first so --bot can select a bot's settings file in a fresh shell.
     let args = {};
     let argError;

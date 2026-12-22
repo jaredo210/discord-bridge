@@ -2,7 +2,7 @@
 // Files are 0600 and hold ids and times only. Updates are serialized with a lock file.
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bot2botMaxPerDiscussion, bot2botMaxPerWindow, bot2botPendingTimeoutMs, bot2botWindowMs } from "./constants.ts";
+import { bot2botMaxPerDiscussion, bot2botMaxPerWindow, bot2botPendingTimeoutMs, bot2botWindowMs, sendRateMaxPerWindow, sendRateWindowMs } from "./constants.ts";
 
 export type Pending = { message_id: string; at: number };
 export type ChannelState = {
@@ -190,5 +190,99 @@ export function releaseReply(runtimeDir: string, messageId: string): void {
     });
     writeFileSync(p, keep.length ? keep.join("\n") + "\n" : "", { mode: 0o600 });
     chmodSync(p, 0o600);
+  });
+}
+
+// ---- Revision 2: send rate limit and send reservations against the bot-to-bot limits ----
+
+export type SendRateState = { v: 1; channels: Record<string, number[]> };
+
+function sendRatePath(runtimeDir: string): string {
+  return join(runtimeDir, "send-rate.json");
+}
+
+function loadSendRate(runtimeDir: string): SendRateState {
+  try {
+    const parsed = JSON.parse(readFileSync(sendRatePath(runtimeDir), "utf8"));
+    if (parsed && typeof parsed === "object" && parsed.channels) return parsed as SendRateState;
+  } catch { /* fresh */ }
+  return { v: 1, channels: {} };
+}
+
+function saveSendRate(runtimeDir: string, state: SendRateState): void {
+  const p = sendRatePath(runtimeDir);
+  const tmp = p + ".tmp";
+  writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, p);
+}
+
+export type SendReservation = { id: string; at: number; parent: string; bot2bot: boolean };
+export type SendReserveResult = { ok: true; reservation: SendReservation } | { ok: false; reason: "send-rate" | "bot2bot-rate" | "bot2bot-discussion-stopped" };
+
+let sendCounter = 0;
+
+// Checks the per-channel send limit (6 per rolling 3 minutes) and, when the send mentions a listed bot, the
+// bot-to-bot limits (4 per rolling 5 minutes and 8 per discussion, shared with replies). On success it records
+// the send right away, before anything is posted, so two sends at once cannot both pass.
+export function reserveSend(runtimeDir: string, parent: string, bot2bot: boolean, now: number): SendReserveResult {
+  return withLock(runtimeDir, () => {
+    const rates = loadSendRate(runtimeDir);
+    const times = (rates.channels[parent] ?? []).filter((t) => now - t <= sendRateWindowMs + 60 * 60 * 1000);
+    if (times.filter((t) => now - t <= sendRateWindowMs).length >= sendRateMaxPerWindow) {
+      rates.channels[parent] = times;
+      saveSendRate(runtimeDir, rates);
+      return { ok: false, reason: "send-rate" } as SendReserveResult;
+    }
+    const state = loadState(runtimeDir);
+    const c = chan(state, parent);
+    prune(c, now);
+    if (bot2bot) {
+      if (c.stopped || c.discussion + c.pending.length >= bot2botMaxPerDiscussion) return { ok: false, reason: "bot2bot-discussion-stopped" } as SendReserveResult;
+      if (inWindow(c, now) + c.pending.length >= bot2botMaxPerWindow) return { ok: false, reason: "bot2bot-rate" } as SendReserveResult;
+    }
+    sendCounter = (sendCounter + 1) % 100000;
+    const id = "send-" + now + "-" + process.pid + "-" + sendCounter;
+    times.push(now);
+    rates.channels[parent] = times;
+    saveSendRate(runtimeDir, rates);
+    if (bot2bot) {
+      c.pending.push({ message_id: id, at: now });
+      saveState(runtimeDir, state);
+    }
+    return { ok: true, reservation: { id, at: now, parent, bot2bot } } as SendReserveResult;
+  });
+}
+
+// After a send that mentioned a listed bot posted at least one message: count it as a bot-to-bot exchange.
+export function commitSend(runtimeDir: string, r: SendReservation, now: number): void {
+  if (!r.bot2bot) return;
+  withLock(runtimeDir, () => {
+    const state = loadState(runtimeDir);
+    const c = chan(state, r.parent);
+    prune(c, now);
+    c.pending = c.pending.filter((p) => p.message_id !== r.id);
+    c.replies.push(r.at);
+    c.discussion += 1;
+    if (c.discussion >= bot2botMaxPerDiscussion) c.stopped = true;
+    saveState(runtimeDir, state);
+  });
+}
+
+// When nothing was posted: give back the send slot and the bot-to-bot reservation.
+export function releaseSend(runtimeDir: string, r: SendReservation): void {
+  withLock(runtimeDir, () => {
+    const rates = loadSendRate(runtimeDir);
+    const times = rates.channels[r.parent] ?? [];
+    const i = times.lastIndexOf(r.at);
+    if (i >= 0) times.splice(i, 1);
+    rates.channels[r.parent] = times;
+    saveSendRate(runtimeDir, rates);
+    if (r.bot2bot) {
+      const state = loadState(runtimeDir);
+      const c = chan(state, r.parent);
+      c.pending = c.pending.filter((p) => p.message_id !== r.id);
+      saveState(runtimeDir, state);
+    }
   });
 }

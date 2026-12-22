@@ -113,4 +113,12 @@ export class DiscordApi {
     postMessage(channelId, body) {
         return this.request("POST", `/channels/${channelId}/messages`, body);
     }
+    // Revision 2 send: guild membership check for --mention.
+    guildMember(guildId, userId) {
+        return this.request("GET", `/guilds/${guildId}/members/${userId}`);
+    }
+    // Revision 2 send: standalone public thread in a text channel (no starter message).
+    createThread(channelId, body) {
+        return this.request("POST", `/channels/${channelId}/threads`, body);
+    }
 }

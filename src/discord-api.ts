@@ -27,6 +27,8 @@ export type ApiMessage = {
   type?: number;
   message_reference?: { message_id?: string };
 };
+export type ApiMember = { user?: ApiUser; nick?: string | null };
+
 export type ApiChannel = {
   id: string;
   type: number;
@@ -129,5 +131,13 @@ export class DiscordApi {
   }
   postMessage(channelId: string, body: Record<string, unknown>): Promise<ApiMessage> {
     return this.request("POST", `/channels/${channelId}/messages`, body);
+  }
+  // Revision 2 send: guild membership check for --mention.
+  guildMember(guildId: string, userId: string): Promise<ApiMember> {
+    return this.request("GET", `/guilds/${guildId}/members/${userId}`);
+  }
+  // Revision 2 send: standalone public thread in a text channel (no starter message).
+  createThread(channelId: string, body: { name: string; type: number; auto_archive_duration: number }): Promise<ApiChannel> {
+    return this.request("POST", `/channels/${channelId}/threads`, body);
   }
 }

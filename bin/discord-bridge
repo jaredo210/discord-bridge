@@ -1,3 +1,3 @@
 #!/bin/sh
-# discord-bridge CLI wrapper (setup, read, attachments, reply, status)
+# discord-bridge CLI wrapper (setup, read, attachments, reply, send, status)
 exec node "$(dirname "$0")/../dist/cli.js" "$@"
